@@ -1,0 +1,67 @@
+name: Build Eleven OS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential musl-tools bison flex libelf-dev libssl-dev bc cpio curl
+
+      - name: Create rootfs skeleton
+        run: |
+          mkdir -p rootfs/{bin,sbin,etc,proc,sys,dev,tmp,root}
+
+      - name: Build static Bash
+        run: |
+          curl -L https://ftp.gnu.org/gnu/bash/bash-5.2.37.tar.gz | tar -xz
+          cd bash-5.2.37
+          CC=musl-gcc CFLAGS="-Os -static" ./configure --without-bash-malloc --disable-nls
+          make -j$(nproc)
+          cp bash ../rootfs/bin/bash
+          cd ..
+
+      - name: Build static GNU coreutils
+        run: |
+          curl -L https://ftp.gnu.org/gnu/coreutils/coreutils-9.5.tar.xz | tar -xJ
+          cd coreutils-9.5
+          CC=musl-gcc CFLAGS="-Os -static" FORCE_UNSAFE_CONFIGURE=1 ./configure --disable-nls
+          make -j$(nproc)
+          make DESTDIR="$PWD/../rootfs" install-exec
+          cd ..
+
+      - name: Create minimal /sbin/init
+        run: |
+          cat << 'EOF' > rootfs/sbin/init
+          #!/bin/bash
+          export PATH=/bin:/sbin:/usr/local/bin
+          export PS1="eleven# "
+          clear
+          echo "Welcome to Eleven OS (pure Linux, zero BusyBox)"
+          exec /bin/bash
+          EOF
+          chmod +x rootfs/sbin/init
+
+      - name: Pack initramfs
+        run: |
+          cd rootfs
+          find . | cpio -o -H newc | gzip -9 > ../initramfs.cpio.gz
+
+      - name: Grab x86_64 kernel (vmlinuz)
+        run: |
+          curl -L "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/x86_64/netboot/vmlinuz-lts" -o vmlinuz
+
+      - name: Upload Eleven OS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: eleven-os-x86_64
+          path: |
+            vmlinuz
+            initramfs.cpio.gz
